@@ -1,6 +1,6 @@
 // Daybook service worker: cache-first app shell so the app opens with no network.
-const VERSION = 'daybook-v1.3.2';
-const SHELL = ['./', './index.html', './manifest.webmanifest', './app.js', './jszip.min.js',
+const VERSION = 'daybook-v1.4.0';
+const SHELL = ['./', './index.html', './manifest.webmanifest', './app.js', './drivebackup.js', './jszip.min.js',
   './icons/icon-180.png', './icons/icon-192.png', './icons/icon-512.png'];
 
 self.addEventListener('install', (e) => {

@@ -1,7 +1,7 @@
 /* Daybook: a private, offline journal. All data lives in this device's IndexedDB. */
 'use strict';
 
-const APP_VERSION = '1.3.2';
+const APP_VERSION = '1.4.0';
 
 /* ---------- small utilities ---------- */
 const $ = (s, r = document) => r.querySelector(s);
@@ -290,7 +290,7 @@ function backupBanner() {
   const age = S.lastBackup ? (Date.now() - new Date(S.lastBackup)) / 864e5 : Infinity;
   if (age < 14) return '';
   const when = S.lastBackup ? `Last backup ${Math.floor(age)} days ago.` : 'Not backed up yet.';
-  return `<div class="banner">${ic('db')}<span>${when} Your journal lives only on ${HERE}.</span><button data-act="backup">Back up</button></div>`;
+  return `<div class="banner">${ic('db')}<span>${when} ${IS_MAC ? `Your journal lives only on ${HERE}.` : 'Turn on Google Drive backup in Settings, or save a file now.'}</span><button data-act="backup">Back up</button></div>`;
 }
 
 /* ---------- main views ---------- */
@@ -1161,6 +1161,56 @@ async function doBackup() {
   } catch (err) { toast('Backup failed: ' + err.message, 5000); }
 }
 
+/* ---------- Google Drive backup (drivebackup.js) ----------
+   Phone only: a Mac copy backing up under the same name could replace the phone's as the newest.
+   Photos are sent once each; the passcode and the connection code are never included. */
+async function photoFacts() { // photo id -> MD5, type and size, worked out once per photo
+  const known = await DB.meta('photoFacts', {}); const used = new Set(S.entries.flatMap((e) => e.photos || [])); let dirty = false;
+  for (const id of used) {
+    if (known[id]) continue; const p = await DB.get('photos', id); if (!p) continue;
+    known[id] = { md5: md5(new Uint8Array(p.data)), type: p.type || 'image/jpeg', w: p.w, h: p.h, created: p.created || null }; dirty = true;
+  }
+  for (const id of Object.keys(known)) if (!used.has(id)) { delete known[id]; dirty = true; }
+  if (dirty) await DB.setMeta('photoFacts', known);
+  return known;
+}
+async function buildDriveBackup() {
+  const facts = await photoFacts(); const entries = [...S.entries].sort((a, b) => (a.id < b.id ? -1 : 1));
+  const body = { app: 'Daybook', format: 1, journals: S.journals, photos: facts, entries };
+  const byMd5 = new Map(Object.entries(facts).map(([id, f]) => [f.md5, { id: f.md5, type: f.type, read: async () => new Uint8Array((await DB.get('photos', id)).data) }]));
+  const n = entries.filter((e) => !e.deleted).length;
+  return { text: JSON.stringify({ ...body, version: APP_VERSION, exported: new Date().toISOString() }), stable: JSON.stringify(body),
+    empty: !entries.length, photos: [...byMd5.values()], summary: `${n} entries, ${byMd5.size} photos` };
+}
+async function restoreDriveBackup(text, { photo, progress }) {
+  const d = JSON.parse(text); if (d.app !== 'Daybook' || !Array.isArray(d.entries)) throw new Error('That is not a Daybook backup');
+  const gone = new Set((await DB.meta('tombstones', [])).map((t) => t.id));
+  // an entry is brought back only if it is missing here or older here; one deleted for good here stays deleted
+  const want = d.entries.filter((e) => { const ex = S.entries.find((x) => x.id === e.id); return !gone.has(e.id) && (!ex || changedAt(ex) < changedAt(e)); });
+  const ids = [...new Set(want.flatMap((e) => e.photos || []))].filter((id) => d.photos[id]); const have = new Set(await DB.keys('photos'));
+  const need = ids.filter((id) => !have.has(id)); let done = 0;
+  for (const id of need) { // photos first, so an interrupted restore can be run again and picks up where it stopped
+    progress(`Restoring photos: ${done} of ${need.length}. Keep Daybook open.`);
+    const f = d.photos[id], { bytes } = await photo(f.md5);
+    if (md5(bytes) !== f.md5) throw new Error('A photo did not arrive intact. Try again.');
+    const rec = { id, type: f.type, data: bytes.buffer, w: f.w, h: f.h, md5: f.md5, created: f.created || new Date().toISOString() };
+    try { const { im, u } = await loadImg(new Blob([bytes], { type: f.type })); rec.thumb = (await scaleTo(im, 360, 0.72)).buf; URL.revokeObjectURL(u); } catch (_) { /* thumbnail optional */ }
+    await DB.put('photos', rec); done++;
+  }
+  for (const j of d.journals || []) {
+    const ex = S.journals.find((x) => x.id === j.id);
+    if (!ex) S.journals.push(j); else if (!S.entries.length) ex.name = j.name;
+  }
+  await DB.setMeta('journals', S.journals);
+  for (const e of want) await DB.put('entries', e);
+  await loadAll(); render(); toast(`Restored ${want.length} entr${want.length === 1 ? 'y' : 'ies'} and ${done} photo${done === 1 ? '' : 's'}`, 5000);
+}
+const driveOptions = () => ({
+  app: 'Daybook', version: APP_VERSION, get: (def) => DB.meta('driveBackup', def), set: (v) => DB.setMeta('driveBackup', v),
+  build: buildDriveBackup, restore: restoreDriveBackup,
+  onBackup: async (at) => { S.lastBackup = at; await DB.setMeta('lastBackup', at); if (S.view === 'timeline' && !$('.sheet')) render(); },
+});
+
 async function importFile(file) {
   const jsons = []; let zip = null; let journalsFile = null, syncInfo = null;
   if (/\.zip$/i.test(file.name) || /zip/.test(file.type)) {
@@ -1320,6 +1370,7 @@ async function openSettings() {
       </div><p class="note">To write on your Mac and your iPhone, keep Daybook on both and pass a sync file between them: <b>Send changes</b> on one, AirDrop the file, then <b>Open a sync file</b> on the other. Do it each way when you switch devices. New entries, edits, photos and deletions carry over. If the same entry was changed on both devices, both versions are kept and the extra copy is tagged #sync-conflict. The file goes only where you send it.</p></div>
 
       <div class="group"><h3>Backup and export</h3><div class="card">
+        ${IS_MAC ? '' : `<button data-a="drive">${ic('db')}Google Drive backup<span class="sub">${esc(await DRIVEBACKUP.label())}</span></button>`}
         <button data-a="backup">${ic('db')}Back up now<span class="sub">${S.lastBackup ? 'Last ' + esc(fmtShort(new Date(S.lastBackup))) : 'Never'}</span></button>
         <button data-a="md">${ic('doc')}Export as Markdown</button>
         <label style="cursor:pointer">${ic('in')}Import backup or Day One export<input type="file" accept=".zip,.json,application/zip,application/json" hidden id="imp"></label>
@@ -1346,7 +1397,7 @@ async function openSettings() {
         <div>${ic('db')}On ${HERE}<span class="sub">${est && est.usage != null ? fmtBytes(est.usage) + ' used' : 'Unknown'}</span></div>
         <div>${ic('lock')}Protected from cleanup<span class="sub">${persisted === true ? 'Yes' : IS_MAC ? 'Not confirmed' : standalone ? 'Home Screen app' : 'No: add to Home Screen'}</span></div>
       </div></div>
-      <p class="note" style="text-align:center;margin:22px 0">Daybook ${APP_VERSION} · works offline · no account, no tracking. Your writing never leaves ${HERE} unless you share it or send a sync file. With a connection, the Map tab loads map tiles from OpenFreeMap, which sees the area being viewed.</p>
+      <p class="note" style="text-align:center;margin:22px 0">Daybook ${APP_VERSION} · works offline · no account, no tracking. Your writing never leaves ${HERE} unless you share it, send a sync file or turn on Google Drive backup. With a connection, the Map tab loads map tiles from OpenFreeMap, which sees the area being viewed.</p>
     </div>`;
   };
   await paint();
@@ -1374,6 +1425,7 @@ async function openSettings() {
     switch (a.dataset.a) {
       case 'x': el.remove(); render(); break;
       case 'add-j': { const n = prompt('Name for the new journal'); if (n && n.trim()) { S.journals.push({ id: uuid(), name: n.trim() }); await DB.setMeta('journals', S.journals); render(); await paint(); } break; }
+      case 'drive': DRIVEBACKUP.openSheet({ onRestored: paint }); break;
       case 'backup': await doBackup(); break;
       case 'sync-send': await sendSync(false, paint); break;
       case 'sync-all': await sendSync(true, paint); break;
@@ -1525,6 +1577,7 @@ function fitToKeyboard() {
     await DB.open(); await loadAll(); await purgeTrash();
     wire(); fitToKeyboard(); render(); registerSW();
     if (S.lock) lockNow();
+    if (!IS_MAC) DRIVEBACKUP.boot(driveOptions());
   } catch (err) {
     document.body.innerHTML = `<div class="empty"><h2>Daybook could not open its storage</h2><p>${esc(err.message)}</p><p>If this is a Private Browsing tab, open Daybook in a normal tab or from the Home Screen.</p></div>`;
   }

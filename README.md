@@ -102,9 +102,21 @@ Rules the sync follows:
 
 The journal exists only on the device. Deleting the Home Screen icon deletes the phone's journal. On a Mac, whether the Dock app's journal is protected from Safari's storage cleanup is not confirmed; Settings shows "Protected from cleanup" for the device in use. A copy synced to the other device is a second copy, but keep taking backups. Back up from Settings > Back up now > Save to Files, into iCloud Drive or Google Drive. The timeline shows a reminder when the last backup is more than 14 days old.
 
+## Google Drive backup (version 1.4.0, 2026-12-25, iPhone only)
+
+Settings > Backup and export > Google Drive backup. `drivebackup.js` is a shared module, identical in Waypoint; the Daybook part is in `app.js` (`photoFacts`, `buildDriveBackup`, `restoreDriveBackup`).
+
+- Off until a connection code is pasted in. **The code is a secret: never commit it.** It and the passcode are left out of every backup.
+- While Daybook is open and something has changed, it sends all entries, including Recently Deleted, to a private Google Apps Script, which saves a dated copy in the Drive folder "Web App Backups/Daybook" and keeps the newest 30. Each photo is sent once, to "Daybook photos", named by the MD5 of its contents. Photos there are never removed.
+- A backup counts only when Drive holds every photo it mentions and the checksum matches. An interrupted upload or restore carries on where it stopped.
+- Restore merges: an entry comes back if it is missing or older here. Entries deleted for good on this phone stay deleted.
+- Not offered on a Mac, because a Mac copy backing up under the same name could replace the phone's as the newest.
+
+Tested in headless Chromium against the real script code with stand-ins for Google's services: 17 checks, including the upgrade from 1.3.2. Photo storage was also checked on live Google Drive. Not yet tested on a physical iPhone.
+
 ## Updating the app
 
-Change the files, bump `VERSION` in `sw.js`, and re-upload. The installed app shows "A new version is ready" the next time it opens or comes back to the screen with a network connection (from 1.3.1 on; earlier versions only checked when relaunched); tap Reload. GitHub may serve the old files for up to 10 minutes after an upload. From 1.3.2 on, the notice floats above every tab and panel, the app asks GitHub for the update file directly instead of a copy the phone kept, and a new version fetches all of its files fresh. Do this on each device. Update both devices before syncing between them: a device on a version before 1.3.0 has no sync.
+Change the files, bump `VERSION` in `sw.js` and `APP_VERSION` in `app.js`, and push to `main` (Claude can push directly since 2026-12-25; no drag-upload needed). The installed app shows "A new version is ready" the next time it opens or comes back to the screen with a network connection (from 1.3.1 on; earlier versions only checked when relaunched); tap Reload. GitHub may serve the old files for up to 10 minutes after an upload. From 1.3.2 on, the notice floats above every tab and panel, the app asks GitHub for the update file directly instead of a copy the phone kept, and a new version fetches all of its files fresh. Do this on each device. Update both devices before syncing between them: a device on a version before 1.3.0 has no sync.
 
 ## Limits compared with a native app
 
